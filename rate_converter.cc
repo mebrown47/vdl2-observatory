@@ -147,7 +147,13 @@ RateConverter::RateConverter(double inRate, double outRate, double shiftHz, doub
     }
     // 2: to 2-4x the output, everything from half the output rate up gone (or
     // from 100 kHz past the channels, for a channel set wider than that).
-    const int d2 = std::max(1, (int)std::floor(rate / (2 * outRate)));
+    int d2 = std::max(1, (int)std::floor(rate / (2 * outRate)));
+    // An exact 2 or 3 times the output (2.1 MS/s: a HackRF, or an RTL-SDR
+    // holding a plan of several windows): decimate here and leave stage 3 a
+    // ratio of 1, the same samples for a half or a third of the work.
+    const double m = rate / outRate;
+    if (d2 == 1 && !useS1_ && std::fabs(m - std::round(m)) < 1e-9 && (std::lround(m) == 2 || std::lround(m) == 3))
+        d2 = (int)std::lround(m);
     const double stop2 = std::min(std::max(0.5 * outRate, P + 0.1 * outRate), outRate - P);
     if (d2 > 1 || stop2 < rate / 2) {
         s2_.factor = d2;

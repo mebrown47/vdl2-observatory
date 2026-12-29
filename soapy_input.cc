@@ -99,6 +99,7 @@ FILE* SoapyInput::open(const SoapyOptions& o, const std::vector<double>& channel
     stop_ = stop;
     cancelled_ = false;   // (a retry after a failed open)
     failed = false;
+    tooNarrow = false;
     rs_.reset();
     SoapySDR::setLogLevel(SOAPY_SDR_WARNING);
     // With no arguments, the first radio: SoapySDR's own first device may be
@@ -134,19 +135,24 @@ FILE* SoapyInput::open(const SoapyOptions& o, const std::vector<double>& channel
         const bool hackrf = driver.find("hackrf") != std::string::npos;
 
         // Tuning: the plan's centre, except on a radio with a strong DC spike
-        // (the HackRF's LO leaks into its own input), tuned 250 kHz above so
-        // the spike falls clear of every channel.
-        centre = o.centre > 0 ? o.centre : planCentre + (hackrf ? 250e3 : 0);
+        // (the HackRF's LO leaks into its own input), tuned 250 kHz above, or
+        // 87.5 kHz above the highest channel if that is higher (a plan of
+        // several windows), so the spike falls clear of every channel.
+        centre = o.centre > 0 ? o.centre
+                 : hackrf     ? std::max(planCentre + 250e3, channels.back() + 87.5e3)
+                              : planCentre;
         double half = 0;   // farthest channel edge from the radio's centre
         for (double c : channels) half = std::max(half, std::fabs(c - centre) + 12500.0);
         rate = o.rate > 0 ? o.rate : chooseRate(dev_->getSampleRateRange(SOAPY_SDR_RX, 0),
                                                 2 * (half + 50e3), outRate, hackrf ? 2e6 : 0);
         if (!(rate > 0)) {
+            tooNarrow = true;
             fprintf(stderr, "vdl2-sniffer: %s offers no sample rate of %.0f kS/s or more\n", hw.c_str(),
                     2 * (half + 50e3) / 1e3);
             return nullptr;
         }
         if (half + 10e3 > rate / 2) {
+            tooNarrow = true;
             fprintf(stderr, "vdl2-sniffer: the channels reach %.0f kHz from %.4f MHz, more than %s holds\n",
                     half / 1e3, centre / 1e6, mhz(rate).c_str());
             return nullptr;

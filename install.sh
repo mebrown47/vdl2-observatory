@@ -527,8 +527,8 @@ else
     fi
     choose_radio
     VDL2_ARGS="$DEV_ARGS"
-    plan="$(ask "Channel plan, us or eu" "$CUR_PLAN")"
-    case "$plan" in us|eu) ;; *) warn "'$plan' is not us or eu — using us"; plan=us;; esac
+    plan="$(ask "Channel plan: us (nine channels), us8 (the eight from 136.650 MHz, less CPU) or eu" "$CUR_PLAN")"
+    case "$plan" in us|us8|eu) ;; *) warn "'$plan' is not us, us8 or eu — using us"; plan=us;; esac
     [ "$plan" = us ] || VDL2_ARGS+=" --plan $plan"
     if [ "$DEV_SOAPY" -eq 1 ]; then
       # A HackRF has no automatic gain: start it somewhere sensible for VHF.

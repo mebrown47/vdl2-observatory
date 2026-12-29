@@ -48,6 +48,7 @@ public:
     std::atomic<bool> failed{false};    // the radio stopped without being asked
     std::string device, tuner, gain;    // for the live page
     double rate = 0, centre = 0;        // what the radio was set to
+    bool tooNarrow = false;             // the last open failed: no rate wide enough for the channels
 
     // channels and planCentre: the decoder's; outRate its rate. stop: set when
     // the process is asked to end. Returns the read end of the pipe (ci16 at

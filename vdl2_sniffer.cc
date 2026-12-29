@@ -86,10 +86,14 @@ static void onSignal(int) { stopRequested = 1; }
 
 /* ---------- channel plans ---------- */
 
-// US: the eight channels heard at Chalmette and in North Dakota.
+// US: the eight channels heard at Chalmette and in North Dakota, and
+// 136.100 MHz, which carries about one US VDL2 message in twelve (airframes.io,
+// 2026) but lies 550 kHz below them: the radio samples 2.1 MS/s for it (see
+// Window). us8: the eight alone, in one 1.05 MS/s stream, for a slow computer.
 // Europe: the common signalling channel and the usual regional ones.
 static const std::map<std::string, std::vector<double>> kPlans = {
-    {"us", {136650000, 136700000, 136725000, 136775000, 136800000, 136825000, 136875000, 136975000}},
+    {"us", {136100000, 136650000, 136700000, 136725000, 136775000, 136800000, 136825000, 136875000, 136975000}},
+    {"us8", {136650000, 136700000, 136725000, 136775000, 136800000, 136825000, 136875000, 136975000}},
     {"eu", {136725000, 136775000, 136825000, 136875000, 136975000}},
 };
 
@@ -124,6 +128,7 @@ struct Options {
     int stallExit = 60;              // live input: exit after this many seconds without samples; 0 never
     bool waitForRadio = false;       // a radio that won't open: retry with backoff instead of exiting
     bool printCentre = false;
+    bool planDefault = false;        // the channels are the default US plan, not asked for
     bool raw = false;                // AVLC octets in the JSON, for A/B checks
     bool quiet = false;
 };
@@ -147,10 +152,14 @@ static void usage(FILE* out) {
         "      --ppm N           frequency correction in ppm (default 0)\n"
         "      --bias-tee        power the antenna port (off by default)\n"
         "      --format F        cu8 | cs8 | ci16 | cf32 (default: from extension, cu8 on stdin)\n"
-        "  -s, --rate HZ         input sample rate (default 1050000; SoapySDR: chosen)\n"
-        "  -c, --centre HZ       input centre frequency (default: the channel plan's centre;\n"
-        "                        a HackRF 250 kHz above it, clear of its DC spike)\n"
-        "      --plan us|eu      channel plan (default us)\n"
+        "  -s, --rate HZ         input sample rate (default 1050000, or 2100000 for a plan wider\n"
+        "                        than 1.05 MHz such as us on an RTL-SDR; SoapySDR: chosen)\n"
+        "  -c, --centre HZ       input centre frequency (default: the channel plan's centre, or\n"
+        "                        for a wider plan where no channel's mirror image falls on another;\n"
+        "                        a HackRF above every channel, clear of its DC spike)\n"
+        "      --plan us|us8|eu  channel plan (default us: nine channels, 136.100 and\n"
+        "                        136.650-136.975 MHz; us8: the eight from 136.650, which take\n"
+        "                        less CPU; eu: five, 136.725-136.975 MHz)\n"
         "      --channels LIST   channels, comma-separated, MHz or Hz (overrides --plan)\n"
         "      --print-centre    print the centre to tune the receiver to, and exit\n"
         "      --start TIME      capture start: epoch seconds, or YYYY-MM-DD HH:MM:SS local,\n"
@@ -201,6 +210,7 @@ static std::vector<double> parseChannels(const std::string& s) {
 
 static bool parseOptions(int argc, char** argv, Options& o) {
     std::string plan = "us";
+    bool planGiven = false;
     for (int i = 1; i < argc; i++) {
         std::string k = argv[i], val;
         bool hasVal = false;
@@ -238,7 +248,7 @@ static bool parseOptions(int argc, char** argv, Options& o) {
         else if (k == "--format") { if (!need()) return false; o.format = val; }
         else if (k == "-s" || k == "--rate") { if (!need()) return false; o.rate = atof(val.c_str()); o.rateSet = true; }
         else if (k == "-c" || k == "--centre" || k == "--center") { if (!need()) return false; o.centre = atof(val.c_str()); }
-        else if (k == "--plan") { if (!need()) return false; plan = val; }
+        else if (k == "--plan") { if (!need()) return false; plan = val; planGiven = true; }
         else if (k == "--channels") { if (!need()) return false; o.channels = parseChannels(val); }
         else if (k == "--print-centre" || k == "--print-center") o.printCentre = true;
         else if (k == "--start") { if (!need()) return false; o.start = val; }
@@ -281,8 +291,9 @@ static bool parseOptions(int argc, char** argv, Options& o) {
     }
     if (o.channels.empty()) {
         auto it = kPlans.find(plan);
-        if (it == kPlans.end()) { fprintf(stderr, "vdl2-sniffer: unknown plan %s (us, eu)\n", plan.c_str()); return false; }
+        if (it == kPlans.end()) { fprintf(stderr, "vdl2-sniffer: unknown plan %s (us, us8, eu)\n", plan.c_str()); return false; }
         o.channels = it->second;
+        o.planDefault = !planGiven;
     }
     std::sort(o.channels.begin(), o.channels.end());
     o.channels.erase(std::unique(o.channels.begin(), o.channels.end()), o.channels.end());
@@ -671,6 +682,68 @@ private:
 
 /* ---------- per-channel health ---------- */
 
+/* ---------- windows ---------- */
+
+// The decoder takes 1.05 MS/s around a centre 12.5 kHz-aligned with its
+// channels, each channel within +-0.4 x 1.05 MHz of it. A plan wider than
+// that (the US plan, with 136.100 MHz 550 kHz below the rest) is split at its
+// widest gaps into windows, each converted from one wider radio stream
+// (2.1 MS/s, or 3.15) to the decoder's rate on its own centre. A plan that
+// fits one window goes as it always has.
+struct Window {
+    double centre = 0;
+    std::vector<size_t> idx;                    // its channels, as indices into Options::channels
+    std::unique_ptr<RateConverter> rs;          // null: the input goes in as it is
+    std::vector<std::complex<float>> out;
+};
+
+static double windowCentre(double lo, double hi) { return std::round((lo + hi) / 2 / 12500.0) * 12500.0; }
+
+static bool fitsOneWindow(double lo, double hi, double rate) {
+    const double c = windowCentre(lo, hi);
+    return hi - c <= 0.4 * rate && c - lo <= 0.4 * rate;
+}
+
+// [first, end) index ranges of sorted channels, one per window.
+static std::vector<std::pair<size_t, size_t>> splitWindows(const std::vector<double>& ch, double rate) {
+    std::vector<std::pair<size_t, size_t>> todo{{0, ch.size()}}, done;
+    while (!todo.empty()) {
+        const auto r = todo.back();
+        todo.pop_back();
+        if (r.second - r.first == 1 || fitsOneWindow(ch[r.first], ch[r.second - 1], rate)) { done.push_back(r); continue; }
+        size_t cut = r.first + 1;
+        double gap = -1;
+        for (size_t i = r.first + 1; i < r.second; i++)
+            if (ch[i] - ch[i - 1] > gap) { gap = ch[i] - ch[i - 1]; cut = i; }
+        todo.push_back({cut, r.second});
+        todo.push_back({r.first, cut});
+    }
+    std::sort(done.begin(), done.end());
+    return done;
+}
+
+// Where to tune a radio streaming `rate` that must hold every channel. An
+// 8-bit radio's IQ imbalance mirrors each signal about its centre C (to
+// 2C - f, some 30 dB down) and leaves a spike at C itself: the centre is put
+// as far as it can be from every spot where a mirror image lands on a channel
+// or the spike sits on one (2C = f_i + f_j, i == j included), and then as near
+// the middle as that allows. 0 when the channels don't fit the rate.
+static double imageFreeCentre(const std::vector<double>& ch, double rate) {
+    const double lo = ch.front(), hi = ch.back(), mid = (lo + hi) / 2;
+    const double from = hi + 12500.0 - 0.4 * rate, to = lo - 12500.0 + 0.4 * rate;
+    double best = 0, bestScore = -1;
+    for (double c = std::ceil(from / 6250.0) * 6250.0; c <= to; c += 6250.0) {
+        double score = 1e18;
+        for (size_t i = 0; i < ch.size(); i++)
+            for (size_t j = i; j < ch.size(); j++) score = std::min(score, std::fabs(2 * c - ch[i] - ch[j]));
+        if (score > bestScore + 0.5 || (std::fabs(score - bestScore) <= 0.5 && std::fabs(c - mid) < std::fabs(best - mid))) {
+            best = c;
+            bestScore = score;
+        }
+    }
+    return best;
+}
+
 struct ChannelStats {
     uint64_t bursts = 0, frames = 0, acars = 0;     // whole run
     uint64_t minuteBursts = 0, minuteFrames = 0;    // current archive minute
@@ -758,14 +831,39 @@ int main(int argc, char** argv) {
     if (!parseOptions(argc, argv, o)) return 2;
     if (!o.printCentre) fprintf(stderr, "vdl2-sniffer %s\n", VDL2_SNIFFER_VERSION);
 
-    const double lo = o.channels.front(), hi = o.channels.back();
-    const double planCentre = std::round((lo + hi) / 2 / 12500.0) * 12500.0;
-    if (o.printCentre) { printf("%.0f\n", planCentre); return 0; }
     const double decRate = V::Decoder::RequiredSampleRate;
-    if (hi - planCentre > 0.4 * decRate || planCentre - lo > 0.4 * decRate) {
-        fprintf(stderr, "vdl2-sniffer: channels span %.3f-%.3f MHz, more than 1.05 MS/s holds\n", lo / 1e6, hi / 1e6);
-        return 2;
+    double lo = 0, hi = 0, streamRate = decRate, streamCentre = 0, planCentre = 0;
+    std::vector<std::pair<size_t, size_t>> ranges;
+    bool multi = false;
+    // The channels' windows. One: 1.05 MS/s on its centre. More: the stream
+    // the radio is asked for, and where it is tuned.
+    auto setupPlan = [&]() -> bool {
+        lo = o.channels.front();
+        hi = o.channels.back();
+        ranges = splitWindows(o.channels, decRate);
+        multi = ranges.size() > 1;
+        streamRate = decRate;
+        streamCentre = 0;
+        if (multi) {
+            if (o.rateSet) streamRate = o.rate;
+            else for (int k = 2; k <= 3 && !streamCentre; k++) streamCentre = imageFreeCentre(o.channels, streamRate = k * decRate);
+            if (o.rateSet || !streamCentre) streamCentre = imageFreeCentre(o.channels, streamRate);
+            if (!streamCentre) {
+                fprintf(stderr, "vdl2-sniffer: channels span %.3f-%.3f MHz, more than %.4g MS/s holds\n", lo / 1e6,
+                        hi / 1e6, (o.rateSet ? streamRate : 3 * decRate) / 1e6);
+                return false;
+            }
+        }
+        planCentre = multi ? streamCentre : windowCentre(lo, hi);
+        return true;
+    };
+    if (!setupPlan()) return 2;
+    if (o.printCentre) {
+        printf("%.0f\n", planCentre);
+        if (multi && !o.rateSet) fprintf(stderr, "vdl2-sniffer: (at %.0f S/s: -s %.0f)\n", streamRate, streamRate);
+        return 0;
     }
+    if (multi && !o.rateSet && !o.rtlsdr.empty()) o.rate = streamRate;
 #ifdef HAVE_SOAPY
     // --wait-for-radio (the service units): a radio that isn't there, or won't
     // open, is tried again after 10 s, 20, 40 ... up to 5 minutes, rather than
@@ -792,35 +890,63 @@ int main(int argc, char** argv) {
         so.args = o.soapyArgs; so.gain = o.gain; so.antenna = o.antenna;
         so.rate = o.rateSet ? o.rate : 0; so.centre = o.centre;
         so.ppm = o.ppm; so.biasTee = o.biasTee; so.settings = o.soapySettings;
-        while (!(soapyIn = soapy.open(so, o.channels, planCentre, decRate, &stopRequested))) {
+        while (!(soapyIn = soapy.open(so, o.channels, planCentre, streamRate, &stopRequested))) {
             soapy.stop();
+            // A radio that can't sample wide enough for 136.100 MHz as well
+            // (an Airspy HF+) keeps the eight it always had.
+            if (soapy.tooNarrow && multi && o.planDefault) {
+                fprintf(stderr, "vdl2-sniffer: this radio can't take in 136.100 MHz as well: the eight channels "
+                        "136.650-136.975 MHz instead (--plan us8)\n");
+                o.channels = kPlans.at("us8");
+                o.planDefault = false;
+                if (!setupPlan()) return 2;
+                continue;
+            }
             if (!retryRadio()) return 1;
         }
-        o.rate = decRate;
+        o.rate = streamRate;
         o.centre = planCentre;
     }
 #endif
+    if (o.centre <= 0) o.centre = multi && std::fabs(o.rate - streamRate) > 0.5 ? imageFreeCentre(o.channels, o.rate) : planCentre;
     if (o.centre <= 0) o.centre = planCentre;
     for (double c : o.channels)
         if (c < o.centre - o.rate / 2 + 10e3 || c > o.centre + o.rate / 2 - 10e3) {
             fprintf(stderr, "vdl2-sniffer: %.3f MHz is outside the input band (%.4f MHz +- %.0f kHz)\n",
                     c / 1e6, o.centre / 1e6, o.rate / 2e3);
+            if (multi && std::fabs(o.rate - decRate) < 0.5)
+                fprintf(stderr, "vdl2-sniffer: these channels need %.0f S/s (-s %.0f, tuned to %.0f), or use "
+                        "--plan us8 for the eight from 136.650 MHz\n", streamRate, streamRate, streamCentre);
             return 2;
         }
-    // As it is when the rate is right and the centre keeps every mixer exact.
-    const bool asIs = std::fabs(o.rate - decRate) < 0.5 && std::fabs(std::remainder(o.centre - lo, 12500.0)) < 0.5;
-    const double decCentre = asIs ? o.centre : planCentre;
-    std::unique_ptr<RateConverter> rs;
-    if (!asIs) {
-        // The farthest channel edge from the centre (a VDL2 channel is 25 kHz wide).
-        double pass = 0;
-        for (double c : o.channels) pass = std::max(pass, std::fabs(c - decCentre) + 12500.0);
-        rs.reset(new RateConverter(o.rate, decRate, decCentre - o.centre, pass));
-        fprintf(stderr, "vdl2-sniffer: input %s\n", rs->describe().c_str());
+    // One window goes in as it is when the rate is right and the centre keeps
+    // every mixer exact; otherwise each window has its own converter.
+    const bool asIs = !multi && std::fabs(o.rate - decRate) < 0.5 && std::fabs(std::remainder(o.centre - lo, 12500.0)) < 0.5;
+    std::vector<Window> wins;
+    std::vector<size_t> winOf(o.channels.size());
+    for (const auto& r : ranges) {
+        Window w;
+        w.centre = asIs ? o.centre : windowCentre(o.channels[r.first], o.channels[r.second - 1]);
+        double pass = 0;    // the farthest channel edge from its centre (a VDL2 channel is 25 kHz wide)
+        for (size_t i = r.first; i < r.second; i++) {
+            w.idx.push_back(i);
+            winOf[i] = wins.size();
+            pass = std::max(pass, std::fabs(o.channels[i] - w.centre) + 12500.0);
+        }
+        if (!asIs) {
+            w.rs.reset(new RateConverter(o.rate, decRate, w.centre - o.centre, pass));
+            if (multi)
+                fprintf(stderr, "vdl2-sniffer: window %.3f-%.3f MHz: %s\n", o.channels[r.first] / 1e6,
+                        o.channels[r.second - 1] / 1e6, w.rs->describe().c_str());
+            else
+                fprintf(stderr, "vdl2-sniffer: input %s\n", w.rs->describe().c_str());
+        }
+        wins.push_back(std::move(w));
     }
 
     std::vector<std::unique_ptr<V::Decoder>> decs;
-    for (double c : o.channels) decs.emplace_back(new V::Decoder(decCentre, std::vector<double>{c}));
+    for (size_t i = 0; i < o.channels.size(); i++)
+        decs.emplace_back(new V::Decoder(wins[winOf[i]].centre, std::vector<double>{o.channels[i]}));
     const V::Decoder& dec0 = *decs.front();   // the same filter delays for all
     std::map<double, size_t> chanIndex;
     for (size_t i = 0; i < o.channels.size(); i++) chanIndex[o.channels[i]] = i;
@@ -911,7 +1037,8 @@ int main(int argc, char** argv) {
     }
     fprintf(stderr, "vdl2-sniffer %s: %zu channels %.3f-%.3f MHz, %s at %.0f S/s around %.4f MHz%s, libacars %s\n",
             VDL2_SNIFFER_VERSION, o.channels.size(), lo / 1e6, hi / 1e6, o.format.c_str(), o.rate, o.centre / 1e6,
-            asIs ? "" : " (resampled)", V::AcarsContentDecoderAvailable() ? "on" : "off");
+            asIs ? "" : multi ? (" (" + std::to_string(wins.size()) + " windows)").c_str() : " (resampled)",
+            V::AcarsContentDecoderAvailable() ? "on" : "off");
 
     // One archive minute of health counters per channel, flushed when the
     // sample clock leaves the minute.
@@ -1202,7 +1329,7 @@ int main(int argc, char** argv) {
 
     const size_t chunk = 65536;
     std::vector<uint8_t> raw(chunk * bps);
-    std::vector<cf> iq(chunk), resampled;
+    std::vector<cf> iq(chunk);
     const uint64_t maxIn = o.maxSeconds > 0 ? (uint64_t)(o.maxSeconds * o.rate) : UINT64_MAX;
     uint64_t inCount = 0;
     size_t carry = 0;   // bytes of a partial sample left from the last read
@@ -1262,18 +1389,39 @@ int main(int argc, char** argv) {
             }
         }
 
-        const cf* feed = iq.data();
-        size_t nfeed = k;
-        if (rs) { resampled.clear(); rs->process(iq.data(), k, resampled); feed = resampled.data(); nfeed = resampled.size(); }
-        if (!nfeed) continue;
+        // each window's stream (the input itself, or converted)
+        std::vector<const cf*> feed(wins.size());
+        std::vector<size_t> nfeed(wins.size());
+        size_t any = 0;
+        {
+            // the windows' converters side by side (one, or none, as before)
+            std::vector<std::future<void>> conv;
+            for (size_t w = 0; w < wins.size(); w++) {
+                if (!wins[w].rs) continue;
+                auto run = [&, w] { wins[w].out.clear(); wins[w].rs->process(iq.data(), k, wins[w].out); };
+                if (wins.size() > 1) conv.push_back(std::async(std::launch::async, run));
+                else run();
+            }
+            for (auto& c : conv) c.get();
+        }
+        for (size_t w = 0; w < wins.size(); w++) {
+            feed[w] = wins[w].rs ? wins[w].out.data() : iq.data();
+            nfeed[w] = wins[w].rs ? wins[w].out.size() : k;
+            any += nfeed[w];
+        }
+        if (!any) continue;
 
         // every channel's receiver on the block at once; their frames, then in burst order
+        // (a burst's sample index counts from the start in every window alike)
         std::vector<std::vector<V::Frame>> got(decs.size());
         std::vector<std::future<void>> work;
-        for (size_t i = 0; i < decs.size(); i++)
-            work.push_back(std::async(std::launch::async, [&, i] {
-                decs[i]->process(feed, nfeed, [&, i](const V::Frame& f) { got[i].push_back(f); });
+        for (size_t i = 0; i < decs.size(); i++) {
+            const size_t w = winOf[i];
+            if (!nfeed[w]) continue;
+            work.push_back(std::async(std::launch::async, [&, i, w] {
+                decs[i]->process(feed[w], nfeed[w], [&, i](const V::Frame& f) { got[i].push_back(f); });
             }));
+        }
         for (auto& w : work) w.get();
         std::vector<const V::Frame*> all;
         for (auto& g : got) for (auto& f : g) all.push_back(&f);

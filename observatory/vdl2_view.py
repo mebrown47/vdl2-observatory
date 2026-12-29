@@ -333,7 +333,7 @@ VDL2_PAGE = r"""<!doctype html>
 <header>
   <h1>VDL2 Observatory</h1>
   <nav class="nav"><a href="/" class="on">Overview</a><a href="/messages">Messages</a><a href="/search">Search</a><a href="/flights">Flights</a><a href="/coverage">Coverage</a><a href="/graph">Graph</a><a id="livelink" href="#" hidden>Live</a></nav>
-  <span class="sub">VHF data link, 136.650–136.975 MHz</span>
+  <span class="sub">VHF data link, 136.100–136.975 MHz</span>
   <span class="spacer"></span>
   <div class="controls" id="win">
     <button data-h="6">6h</button>

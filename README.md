@@ -1,7 +1,8 @@
 # vdl2-sniffer
 
 A VDL Mode 2 receiver with its own dashboard. It decodes every VDL2 channel in one tuning: the
-eight US channels between 136.650 and 136.975 MHz fit in 1.05 MHz. Output goes three ways:
+nine US channels, 136.100 MHz and the eight between 136.650 and 136.975 MHz, from one RTL-SDR at
+2.1 MS/s (or the eight alone at 1.05 MS/s with `--plan us8`). Output goes three ways:
 - dumpvdl2-style JSON for feeds such as acarshub and airframes
 - a line per frame in the terminal
 - a JSONL archive, which the VDL2 Observatory dashboard reads
@@ -97,26 +98,26 @@ other receivers come through a receiver program on stdin, tuned to `--print-cent
 # RTL-SDR, US channel plan, tuner AGC
 vdl2-sniffer --rtlsdr --archive ~/vdl2-archive --udp 127.0.0.1:5555 --station-id XX-VDL2
 
-# The same through rtl_sdr
-rtl_sdr -f $(vdl2-sniffer --print-centre) -s 1050000 -g 40 - \
-  | vdl2-sniffer --archive ~/vdl2-archive --udp 127.0.0.1:5555 --station-id XX-VDL2
+# The same through rtl_sdr (the nine US channels take 2.1 MS/s)
+rtl_sdr -f $(vdl2-sniffer --print-centre) -s 2100000 -g 40 - \
+  | vdl2-sniffer -s 2100000 --archive ~/vdl2-archive --udp 127.0.0.1:5555 --station-id XX-VDL2
 
 # A recording
 vdl2-sniffer -r capture.cu8 --start "2026-09-25 18:04:06" --json frames.json
 ```
 
 Other rates and centres are mixed and resampled, so 2.5 MS/s from an Airspy R2 also works:
-`airspy_rx -f 136.8125 -a 2500000 -t 2 -r - | vdl2-sniffer -s 2500000 -c 136812500 --format ci16`.
+`airspy_rx -f 136.8125 -a 2500000 -t 2 -r - | vdl2-sniffer --plan us8 -s 2500000 -c 136812500 --format ci16`.
 
 | Option | |
 | --- | --- |
 | `--rtlsdr [DEV]` | read an RTL-SDR directly: index or serial (default 0); `--gain DB` (default auto), `--ppm N`, `--bias-tee`. If the decoder falls behind, whole buffers are dropped and reported once a minute, and frame times stay true. If the device goes away, vdl2-sniffer exits with status 1 for a service manager to restart it; if it hangs without going away, the watchdog below does the same |
 | `--soapy [ARGS]` | read a radio through SoapySDR: HackRF, Airspy R2 or Airspy HF+ (supported, like the RTL-SDR: all four tested by the author), or anything else with a SoapySDR module (best effort; reports welcome). ARGS picks the device (`driver=airspy`, `driver=hackrf,serial=...`; default the first radio found; `--soapy list` shows them). The rate is chosen to cover the channels (1.05 MS/s where the radio has it, otherwise its lowest that fits: R2 2.5 MS/s, HF+ 912 kS/s, HackRF 2 MS/s) unless `-s` sets it, and converted to 1.05 MS/s on its own thread. A HackRF is tuned 250 kHz above the plan's centre, keeping its DC spike off the channels. `--gain` takes auto (the radio's AGC), a figure, or stages by name (`LNA=32,VGA=20`); `--antenna NAME`, `--soapy-setting KEY=VALUE` (repeatable), `--ppm`, `--bias-tee` as for the RTL-SDR. Drops and restarts as for `--rtlsdr`; samples the radio itself loses are counted from the clock |
 | `-r FILE` / `-` | IQ file or stdin; `--format cu8\|cs8\|ci16\|cf32` (from the extension by default, cu8 on stdin) |
-| `-s HZ`, `-c HZ` | input rate (default 1050000) and centre (default: the plan's centre). Any rate is converted to 1.05 MS/s |
+| `-s HZ`, `-c HZ` | input rate (default 1050000; an RTL-SDR takes 2100000 for a plan wider than 1.05 MHz, such as `us`) and centre (default: the plan's centre; for a wider plan, where no channel's mirror image falls on another). Any rate is converted to 1.05 MS/s for each window of channels |
 | `--stall-exit S` | watchdog for live input (a radio or stdin): when no samples have been decoded for S seconds, log whether the radio went silent or the decoder stuck, and exit with status 3 so the service restarts it (default 60; 0 = never). A working RTL-SDR delivers samples every 31 ms however quiet the channels are, so a minute with none is a hang. Also ends a shutdown that hangs in the driver for more than 10 s |
 | `--wait-for-radio` | a radio that isn't there or won't open is tried again after 10 s, 20 s, 40 s ... up to every 5 minutes, instead of exiting. The service units use it, so an unplugged radio costs a log line every few minutes rather than a restart every 10 s, and is picked up when it's plugged back in |
-| `--plan us\|eu`, `--channels LIST` | channel plan, or channels in MHz or Hz |
+| `--plan us\|us8\|eu`, `--channels LIST` | channel plan, or channels in MHz or Hz. `us` (default): 136.100 MHz and 136.650-136.975 MHz, nine channels; 136.100 carries about one US message in twelve but lies 550 kHz below the rest, so the radio samples 2.1 MS/s and each group of channels is converted to its own 1.05 MS/s window (about 60% more CPU than `us8`; a radio that can't sample that wide, such as an Airspy HF+, keeps `us8`). `us8`: the eight from 136.650 MHz in one 1.05 MS/s stream. `eu`: five, 136.725-136.975 MHz |
 | `--start TIME` | capture start for a file: epoch, `YYYY-MM-DD HH:MM:SS` local, or `...Z` UTC. Default: the file's mtime minus its length |
 | `--json [FILE]` | one dumpvdl2-style JSON object per frame (stdout by default); `--raw` adds the AVLC octets. XID frames use dumpvdl2's layout (`pub_params`, `vdl_params`), which feed parsers such as acars_router require; on the ten captures every frame passes acars_vdlm2_parser |
 | `--udp HOST:PORT [HOST:PORT ...]` | the same JSON over UDP to each destination, such as a local acarshub and an aggregator: `--udp 127.0.0.1:5555 feed.example.net:5552`. Up to 8; commas or a repeated `--udp` work too. A destination that can't be reached yet (at boot, say) is tried again every 10 s |
@@ -338,7 +339,8 @@ dashboard estimates each station's position instead, from the positions of aircr
 - The air/ground status bit is read but untested: no capture has an aircraft on the ground.
 - Packed trajectory records (`C1TRP` with `/C2324491,-0866412`) are not parsed.
 - CPU: about 1% of a core per channel at 1.05 MS/s (eight channels: 7.5% of one laptop core with
-  AVX2, 9% without). Nearly all of it is the mixer and the two channel filters.
+  AVX2, 9% without). Nearly all of it is the mixer and the two channel filters. The nine-channel
+  US plan adds the 2.1 MS/s input and a converter per window: about 15% of a laptop core in all.
 
 ## Licence
 

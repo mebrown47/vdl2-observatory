@@ -85,7 +85,7 @@ Partway through, the installer asks a few questions. Each one shows a suggested 
 | The installer asks | What it means | If unsure |
 |---|---|---|
 | **Which one** | Which radio to use, from a numbered list (only asked if you have more than one) | Press Enter for the first one |
-| **Channel plan, us or eu** | Which set of VDL2 frequencies to listen to | `us` in North America, `eu` in Europe |
+| **Channel plan: us, us8 or eu** | Which set of VDL2 frequencies to listen to | `us` in North America (nine channels, including 136.100 MHz), `eu` in Europe. `us8` leaves out 136.100 and uses less CPU, for a slow computer |
 | **Tuner gain in dB, or auto** (for a HackRF or Airspy: **Gain: auto, dB, or stages by name**) | How much the dongle amplifies the signal | Press Enter. A HackRF has no automatic gain, so it suggests `LNA=32,VGA=20` |
 | **Frequency correction in ppm** | How far off frequency your dongle is | Press Enter (0) for now; see Step 9 |
 | **Power an LNA through the radio's bias tee** | Whether the dongle sends power up the antenna cable to an amplifier | Type `y` only if your antenna has an amplifier that needs power from the cable |

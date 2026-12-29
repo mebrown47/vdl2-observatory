@@ -33,7 +33,7 @@ for cap in "$CAPS"/vdl2-*.cu8; do
     oracle="$ORACLES/$name-oracle.txt"
     [ "$name" = vdl2-chalmette ] && oracle="$ORACLES/vdl2-oracle.txt"
     [ -f "$oracle" ] || { echo "$name: no dumpvdl2 output, skipped"; continue; }
-    "$BIN" -r "$cap" --json "$OUT/$name.json" --raw -q 2> "$OUT/$name.err" > /dev/null
+    "$BIN" -r "$cap" --plan us8 --json "$OUT/$name.json" --raw -q 2> "$OUT/$name.err" > /dev/null
     python3 "$HERE/ab_compare.py" "$OUT/$name.json" "$oracle" --name "$name" || fail=1
 done
 
@@ -44,7 +44,7 @@ echo "null test (conjugated IQ):"
 for name in vdl2-chalmette vdl2-mandan-ab-loop vdl2-mandan-loop; do
     cap="$CAPS/$name.cu8"
     [ -f "$cap" ] || continue
-    python3 "$HERE/conj_cu8.py" "$cap" | "$BIN" -r - --format cu8 --json "$OUT/$name-conj.json" -q 2> "$OUT/$name-conj.err" > /dev/null
+    python3 "$HERE/conj_cu8.py" "$cap" | "$BIN" -r - --format cu8 --plan us8 --json "$OUT/$name-conj.json" -q 2> "$OUT/$name-conj.err" > /dev/null
     n=$(grep -c . "$OUT/$name-conj.json")
     bursts=$(grep -o 'from [0-9]* bursts' "$OUT/$name-conj.err")
     echo "  $name: $n frames $bursts"
