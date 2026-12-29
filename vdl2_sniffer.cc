@@ -730,7 +730,8 @@ static std::vector<std::pair<size_t, size_t>> splitWindows(const std::vector<dou
 // the middle as that allows. 0 when the channels don't fit the rate.
 static double imageFreeCentre(const std::vector<double>& ch, double rate) {
     const double lo = ch.front(), hi = ch.back(), mid = (lo + hi) / 2;
-    const double from = hi + 12500.0 - 0.4 * rate, to = lo - 12500.0 + 0.4 * rate;
+    // every channel's edge within 30% of the rate, well inside a radio's own filter
+    const double from = hi + 12500.0 - 0.3 * rate, to = lo - 12500.0 + 0.3 * rate;
     double best = 0, bestScore = -1;
     for (double c = std::ceil(from / 6250.0) * 6250.0; c <= to; c += 6250.0) {
         double score = 1e18;
@@ -857,6 +858,25 @@ int main(int argc, char** argv) {
         planCentre = multi ? streamCentre : windowCentre(lo, hi);
         return true;
     };
+    // The default plan on an input whose rate is fixed (stdin, a recording,
+    // or -s) too narrow for 136.100 MHz as well: the eight it always had, so
+    // a 1.05 MS/s pipe or recording works as before. A radio whose rate we
+    // choose gets all nine.
+    const bool fixedRate = o.rateSet || (o.rtlsdr.empty() && !o.soapy);
+    auto fitsFixedRate = [&]() {
+        if (o.centre > 0) {
+            for (double c : o.channels)
+                if (c < o.centre - o.rate / 2 + 10e3 || c > o.centre + o.rate / 2 - 10e3) return false;
+            return true;
+        }
+        return imageFreeCentre(o.channels, o.rate) > 0;
+    };
+    if (o.planDefault && fixedRate && splitWindows(o.channels, decRate).size() > 1 && !fitsFixedRate()) {
+        fprintf(stderr, "vdl2-sniffer: %.4g MS/s can't take in 136.100 MHz as well: the eight channels "
+                "136.650-136.975 MHz (--plan us8); -s 2100000 takes all nine\n", o.rate / 1e6);
+        o.channels = kPlans.at("us8");
+        o.planDefault = false;
+    }
     if (!setupPlan()) return 2;
     if (o.printCentre) {
         printf("%.0f\n", planCentre);

@@ -99,7 +99,7 @@ other receivers come through a receiver program on stdin, tuned to `--print-cent
 vdl2-sniffer --rtlsdr --archive ~/vdl2-archive --udp 127.0.0.1:5555 --station-id XX-VDL2
 
 # The same through rtl_sdr (the nine US channels take 2.1 MS/s)
-rtl_sdr -f $(vdl2-sniffer --print-centre) -s 2100000 -g 40 - \
+rtl_sdr -f $(vdl2-sniffer --print-centre -s 2100000) -s 2100000 -g 40 - \
   | vdl2-sniffer -s 2100000 --archive ~/vdl2-archive --udp 127.0.0.1:5555 --station-id XX-VDL2
 
 # A recording
@@ -117,7 +117,7 @@ Other rates and centres are mixed and resampled, so 2.5 MS/s from an Airspy R2 a
 | `-s HZ`, `-c HZ` | input rate (default 1050000; an RTL-SDR takes 2100000 for a plan wider than 1.05 MHz, such as `us`) and centre (default: the plan's centre; for a wider plan, where no channel's mirror image falls on another). Any rate is converted to 1.05 MS/s for each window of channels |
 | `--stall-exit S` | watchdog for live input (a radio or stdin): when no samples have been decoded for S seconds, log whether the radio went silent or the decoder stuck, and exit with status 3 so the service restarts it (default 60; 0 = never). A working RTL-SDR delivers samples every 31 ms however quiet the channels are, so a minute with none is a hang. Also ends a shutdown that hangs in the driver for more than 10 s |
 | `--wait-for-radio` | a radio that isn't there or won't open is tried again after 10 s, 20 s, 40 s ... up to every 5 minutes, instead of exiting. The service units use it, so an unplugged radio costs a log line every few minutes rather than a restart every 10 s, and is picked up when it's plugged back in |
-| `--plan us\|us8\|eu`, `--channels LIST` | channel plan, or channels in MHz or Hz. `us` (default): 136.100 MHz and 136.650-136.975 MHz, nine channels; 136.100 carries about one US message in twelve but lies 550 kHz below the rest, so the radio samples 2.1 MS/s and each group of channels is converted to its own 1.05 MS/s window (about 60% more CPU than `us8`; a radio that can't sample that wide, such as an Airspy HF+, keeps `us8`). `us8`: the eight from 136.650 MHz in one 1.05 MS/s stream. `eu`: five, 136.725-136.975 MHz |
+| `--plan us\|us8\|eu`, `--channels LIST` | channel plan, or channels in MHz or Hz. `us` (default): 136.100 MHz and 136.650-136.975 MHz, nine channels; 136.100 carries about one US message in twelve but lies 550 kHz below the rest, so the radio samples 2.1 MS/s and each group of channels is converted to its own 1.05 MS/s window (about 60% more CPU than `us8`). A radio that can't sample that wide (an Airspy HF+), and an input fixed at a narrower rate (a 1.05 MS/s pipe or recording, or `-s`), keep the eight, with a note. `us8`: the eight from 136.650 MHz in one 1.05 MS/s stream. `eu`: five, 136.725-136.975 MHz |
 | `--start TIME` | capture start for a file: epoch, `YYYY-MM-DD HH:MM:SS` local, or `...Z` UTC. Default: the file's mtime minus its length |
 | `--json [FILE]` | one dumpvdl2-style JSON object per frame (stdout by default); `--raw` adds the AVLC octets. XID frames use dumpvdl2's layout (`pub_params`, `vdl_params`), which feed parsers such as acars_router require; on the ten captures every frame passes acars_vdlm2_parser |
 | `--udp HOST:PORT [HOST:PORT ...]` | the same JSON over UDP to each destination, such as a local acarshub and an aggregator: `--udp 127.0.0.1:5555 feed.example.net:5552`. Up to 8; commas or a repeated `--udp` work too. A destination that can't be reached yet (at boot, say) is tried again every 10 s |
