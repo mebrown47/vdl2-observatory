@@ -376,7 +376,7 @@ fi
 # next one.
 parse_current() {
   local -a w; read -r -a w <<<"$1"
-  CUR_DEV=""; CUR_PLAN=us; CUR_GAIN=auto; CUR_PPM=0; CUR_BIAS=n
+  CUR_DEV=""; CUR_PLAN=us4; CUR_GAIN=auto; CUR_PPM=0; CUR_BIAS=n
   CUR_UDP=""; CUR_STATION=""; CUR_SBS=""; CUR_KEEP=""
   local i=0 k v n=${#w[@]}
   while [ "$i" -lt "$n" ]; do
@@ -527,9 +527,9 @@ else
     fi
     choose_radio
     VDL2_ARGS="$DEV_ARGS"
-    plan="$(ask "Channel plan: us (nine channels), us8 (the eight from 136.650 MHz, less CPU) or eu" "$CUR_PLAN")"
-    case "$plan" in us|us8|eu) ;; *) warn "'$plan' is not us, us8 or eu — using us"; plan=us;; esac
-    [ "$plan" = us ] || VDL2_ARGS+=" --plan $plan"
+    plan="$(ask "Channel plan: us4 (the four busy US channels), us (all nine), us8 (the eight from 136.650 MHz) or eu" "$CUR_PLAN")"
+    case "$plan" in us4|us|us9|us8|eu) ;; *) warn "'$plan' is not us4, us, us8 or eu — using us4"; plan=us4;; esac
+    [ "$plan" = us4 ] || VDL2_ARGS+=" --plan $plan"
     if [ "$DEV_SOAPY" -eq 1 ]; then
       # A HackRF has no automatic gain: start it somewhere sensible for VHF.
       gdef="$CUR_GAIN"

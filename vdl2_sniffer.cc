@@ -86,13 +86,17 @@ static void onSignal(int) { stopRequested = 1; }
 
 /* ---------- channel plans ---------- */
 
-// US: the eight channels heard at Chalmette and in North Dakota, and
-// 136.100 MHz, which carries about one US VDL2 message in twelve (airframes.io,
-// 2026) but lies 550 kHz below them: the radio samples 2.1 MS/s for it (see
-// Window). us8: the eight alone, in one 1.05 MS/s stream, for a slow computer.
+// US (us4, the default): the four channels that carry nearly all US traffic,
+// even around LAX: 136.100, 136.650, 136.800 and 136.975 MHz. A feeder heard
+// frames on no other US channel in 70 days. 136.100 lies 550 kHz below the
+// rest, so the radio samples 2.1 MS/s for it (see Window).
+// us (also us9): those and the five between, 136.700-136.875 MHz.
+// us8: the eight from 136.650 in one 1.05 MS/s stream, as before v1.2.
 // Europe: the common signalling channel and the usual regional ones.
 static const std::map<std::string, std::vector<double>> kPlans = {
+    {"us4", {136100000, 136650000, 136800000, 136975000}},
     {"us", {136100000, 136650000, 136700000, 136725000, 136775000, 136800000, 136825000, 136875000, 136975000}},
+    {"us9", {136100000, 136650000, 136700000, 136725000, 136775000, 136800000, 136825000, 136875000, 136975000}},
     {"us8", {136650000, 136700000, 136725000, 136775000, 136800000, 136825000, 136875000, 136975000}},
     {"eu", {136725000, 136775000, 136825000, 136875000, 136975000}},
 };
@@ -157,9 +161,10 @@ static void usage(FILE* out) {
         "  -c, --centre HZ       input centre frequency (default: the channel plan's centre, or\n"
         "                        for a wider plan where no channel's mirror image falls on another;\n"
         "                        a HackRF above every channel, clear of its DC spike)\n"
-        "      --plan us|us8|eu  channel plan (default us: nine channels, 136.100 and\n"
-        "                        136.650-136.975 MHz; us8: the eight from 136.650, which take\n"
-        "                        less CPU; eu: five, 136.725-136.975 MHz)\n"
+        "      --plan P          channel plan: us4 (default), the four that carry nearly all US\n"
+        "                        traffic, 136.100, 136.650, 136.800 and 136.975 MHz; us (or us9):\n"
+        "                        all nine, 136.100 and 136.650-136.975; us8: the eight from\n"
+        "                        136.650 at 1.05 MS/s; eu: five, 136.725-136.975 MHz\n"
         "      --channels LIST   channels, comma-separated, MHz or Hz (overrides --plan)\n"
         "      --print-centre    print the centre to tune the receiver to, and exit\n"
         "      --start TIME      capture start: epoch seconds, or YYYY-MM-DD HH:MM:SS local,\n"
@@ -209,7 +214,7 @@ static std::vector<double> parseChannels(const std::string& s) {
 }
 
 static bool parseOptions(int argc, char** argv, Options& o) {
-    std::string plan = "us";
+    std::string plan = "us4";
     bool planGiven = false;
     for (int i = 1; i < argc; i++) {
         std::string k = argv[i], val;
@@ -291,7 +296,7 @@ static bool parseOptions(int argc, char** argv, Options& o) {
     }
     if (o.channels.empty()) {
         auto it = kPlans.find(plan);
-        if (it == kPlans.end()) { fprintf(stderr, "vdl2-sniffer: unknown plan %s (us, us8, eu)\n", plan.c_str()); return false; }
+        if (it == kPlans.end()) { fprintf(stderr, "vdl2-sniffer: unknown plan %s (us4, us, us9, us8, eu)\n", plan.c_str()); return false; }
         o.channels = it->second;
         o.planDefault = !planGiven;
     }
@@ -873,7 +878,7 @@ int main(int argc, char** argv) {
     };
     if (o.planDefault && fixedRate && splitWindows(o.channels, decRate).size() > 1 && !fitsFixedRate()) {
         fprintf(stderr, "vdl2-sniffer: %.4g MS/s can't take in 136.100 MHz as well: the eight channels "
-                "136.650-136.975 MHz (--plan us8); -s 2100000 takes all nine\n", o.rate / 1e6);
+                "136.650-136.975 MHz (--plan us8); -s 2100000 takes 136.100 too\n", o.rate / 1e6);
         o.channels = kPlans.at("us8");
         o.planDefault = false;
     }
